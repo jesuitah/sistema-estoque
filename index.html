@@ -147,6 +147,62 @@
     ];
 
 
+    // ── LINK COLADO NA TAREFA VIRA LINK DE VERDADE ───────────────────────────────
+    //
+    // Pedido do Matheus em 27/10/2026: ele cola link de anúncio nos itens das tarefas e
+    // eles ficavam como texto cru — uma linha gigante de URL, com barra de rolagem
+    // atravessando o cartão, e sem poder clicar.
+    //
+    // Duas coisas aqui. A primeira é o ENDEREÇO CURTO: o link continua inteiro no
+    // banco e no destino do clique, mas na tela aparece só o que dá pra ler. Um link
+    // do Mercado Livre tem o nome do produto no meio do caminho
+    // (/filtro-de-combustivel-vw-golf-.../up/MLBU142...), então é de lá que sai o
+    // rótulo — e fica "mercadolivre.com.br · filtro de combustivel vw golf" em vez de
+    // 300 caracteres de rastreamento.
+    function rotuloDoLink(url) {
+      try {
+        const u = new URL(url);
+        const dominio = u.hostname.replace(/^www\./, '');
+        // O pedaço do caminho que parece nome de produto: o mais longo com hífens.
+        const pedacos = u.pathname.split('/').filter(Boolean);
+        let nome = '';
+        for (const p of pedacos) {
+          const limpo = decodeURIComponent(p).replace(/-/g, ' ').trim();
+          if (limpo.length > nome.length && /[a-zà-ú]{3}/i.test(limpo) && !/^ML[BU]/i.test(p)) nome = limpo;
+        }
+        if (!nome) return dominio;
+        if (nome.length > 55) nome = nome.slice(0, 55).trim() + '…';
+        return dominio + ' · ' + nome;
+      } catch (_e) {
+        // Não era um endereço válido: mostra como veio, cortado.
+        return url.length > 60 ? url.slice(0, 60) + '…' : url;
+      }
+    }
+
+    // A segunda: quebrar o texto em pedaços de texto comum e pedaços de link.
+    //
+    // O clique no link NÃO pode abrir a edição do item — o cartão inteiro escuta
+    // mousedown pra arrastar e pra editar. Por isso cada link segura o mousedown e o
+    // clique pra si. Segurar o mouse em cima do link continua arrastando, porque aí o
+    // mousedown nem chega a virar clique.
+    function comLinks(texto, chave) {
+      const partes = String(texto || '').split(/(https?:\/\/[^\s]+)/g);
+      if (partes.length === 1) return texto;   // não tem link: devolve o texto puro
+      return partes.filter(Boolean).map(function(parte, i) {
+        if (!/^https?:\/\//.test(parte)) return parte;
+        return e('a', {
+          key: (chave || 'l') + i,
+          href: parte,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          title: parte,
+          onMouseDown: function(ev) { ev.stopPropagation(); },
+          onClick: function(ev) { ev.stopPropagation(); },
+          className: 'text-blue-400 hover:text-blue-300 underline break-all',
+        }, rotuloDoLink(parte));
+      });
+    }
+
     function tempoRelativo(ts) {
       var diff = Date.now() - new Date(ts).getTime();
       var min = Math.floor(diff / 60000);
@@ -10629,6 +10685,14 @@
                           'data-kitem': item.id,
                           onMouseDown: function(ev) {
                             if (editandoItemId === item.id) return;
+                            // Clicou num link? Deixa o link trabalhar e não abre a edição.
+                            //
+                            // O <a> já chama stopPropagation, mas isso sozinho não
+                            // bastou: no teste de 27/10/2026 o clique no link ainda
+                            // abria o campo de edição. Perguntar "o alvo está dentro de
+                            // um link?" não depende da ordem dos eventos nem do jeito
+                            // que o React propaga — funciona sempre.
+                            if (ev.target && ev.target.closest && ev.target.closest('a')) return;
                             kDragComecar(ev, {
                               tipo: 'item',
                               id: item.id,
@@ -10659,9 +10723,9 @@
                                 className: 'flex-1 bg-slate-700 border border-blue-400 text-white text-sm px-2 py-0.5 rounded focus:outline-none'
                               })
                             : e('span', {
-                                className: 'text-sm flex-1 ' + (item.feito ? 'line-through text-slate-500' : 'text-slate-200'),
+                                className: 'text-sm flex-1 min-w-0 break-words ' + (item.feito ? 'line-through text-slate-500' : 'text-slate-200'),
                                 title: 'Clique para editar, segure para mover'
-                              }, item.texto),
+                              }, comLinks(item.texto, 'i' + item.id)),
                           item.feito && item.feito_em && e('span', {className: 'text-xs text-slate-500 flex-shrink-0', title: new Date(item.feito_em).toLocaleString('pt-BR')}, '✓ ' + tempoRelativo(item.feito_em)),
                           e('button', {
                             onClick: function(ev) { ev.stopPropagation(); excluirItem(item); },
