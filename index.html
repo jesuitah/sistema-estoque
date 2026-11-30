@@ -2897,6 +2897,319 @@
                       onPronto: function() { mudar({compatFechada: true}); }}))));
     }
 
+    // ── Montar fotos (avulso) ─────────────────────────────────────────────────
+    //
+    // O mesmo editor da criação de anúncio, sem precisar criar anúncio: monta, ajusta e
+    // BAIXA. Ele sobe a foto no painel do ML por conta própria (Matheus, 30/11/2026:
+    // "por hora só faz isso"). Esta tela não grava nada no Mercado Livre.
+    //
+    // O rascunho mora fora do componente: trocar de aba no meio da montagem não pode
+    // jogar fora a foto que ele já limpou na borracha.
+    var RASCUNHO_VAZIO = {conta: 'KMP', marca: '', nome: '', fotos: [], compat: [], codigos: '',
+      textoTopo: [], frases: [], compatAberta: false};
+    var rascunhoMontador = RASCUNHO_VAZIO;
+    var desenhoDaVez = 0;
+
+    // Uma miniatura por arquivo, e não uma nova a cada letra digitada.
+    var miniaturas = new WeakMap();
+    function miniaturaDe(arquivo) {
+      if (!miniaturas.has(arquivo)) miniaturas.set(arquivo, URL.createObjectURL(arquivo));
+      return miniaturas.get(arquivo);
+    }
+
+    function baixarArquivo(arquivo, nome) {
+      var link = document.createElement('a');
+      var endereco = URL.createObjectURL(arquivo);
+      link.href = endereco;
+      link.download = nome;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function() { URL.revokeObjectURL(endereco); }, 60000);
+    }
+
+    function MontadorFotos() {
+      var vezSt = useState(0); var setVez = vezSt[1];
+      var caixasSt = useState([]); var caixas = caixasSt[0]; var setCaixas = caixasSt[1];
+      var d = rascunhoMontador;
+      function mudar(campos) {
+        rascunhoMontador = Object.assign({}, rascunhoMontador, campos);
+        setVez(function(n) { return n + 1; });
+      }
+
+      useEffect(function() {
+        listarArtes('caixa').then(function(nomes) {
+          setCaixas(nomes.map(function(n) { return n.replace(/\.[^.]+$/, ''); }).sort());
+        });
+      }, []);
+
+      // Mexeu na foto, na loja ou na marca: a montagem que está na tela não vale mais.
+      var SEM_MONTAGEM = {montadas: null, pecas: null, layout: null, editando: null, montagemVelha: false, faltandoArte: ''};
+      var temMontagem = (d.montadas || []).length > 0;
+      function podeRefazer() {
+        return !temMontagem || confirm('Isso desfaz a montagem que está na tela, com os ajustes que você fez.\n\nContinuar?');
+      }
+
+      // Sempre do rascunho atual: estas contas rodam depois de esperas (download, montagem).
+      function textoDaSegunda() {
+        var r = rascunhoMontador;
+        return r.textoTopo.filter(Boolean).length ? r.textoTopo : textoDeAplicacao(r.compat);
+      }
+      function frasesAtuais() {
+        var r = rascunhoMontador;
+        return r.frases.filter(Boolean).length ? r.frases : FRASES_PADRAO.slice(0, 3);
+      }
+      function codigosAtuais() { return textoDeCodigos({OEM: rascunhoMontador.codigos}); }
+      function textosAtuais() {
+        return {textoTopo: textoDaSegunda(), textosExtras: [codigosAtuais(), codigosAtuais()], frases: frasesAtuais()};
+      }
+
+      // Redesenha com o que está valendo AGORA. Se outro desenho começou depois, ou se a
+      // montagem mudou no meio, este aqui é velho e não pode cair por cima do novo.
+      function redesenhar() {
+        var pecas = rascunhoMontador.pecas;
+        if (!pecas || !pecas.length) return Promise.resolve(null);
+        var vez = ++desenhoDaVez;
+        return desenharTudo(pecas, textosAtuais(), rascunhoMontador.layout || LAYOUT_PADRAO).then(function(prontas) {
+          if (vez === desenhoDaVez && rascunhoMontador.pecas === pecas) mudar({montadas: prontas});
+          return prontas;
+        });
+      }
+
+      // O texto entra na foto sozinho, um instante depois de ele parar de digitar.
+      useEffect(function() {
+        if (!temMontagem) return;
+        var t = setTimeout(redesenhar, 700);
+        return function() { clearTimeout(t); };
+      }, [d.textoTopo.join('\n'), d.frases.join('\n'), d.codigos]);
+
+      function escolherFotos(arquivos) {
+        var lista = Array.prototype.slice.call(arquivos || []).filter(function(x) { return x && /^image\//.test(x.type); });
+        if (!lista.length || d.montando || d.convertendo || !podeRefazer()) return;
+        mudar({convertendo: true});
+        Promise.all(lista.map(fotoPara1200)).then(function(fotos) {
+          mudar(Object.assign({}, SEM_MONTAGEM, {convertendo: false, fotos: rascunhoMontador.fotos.concat(fotos)}));
+        }).catch(function(err) { mudar({convertendo: false}); alert(err.message); });
+      }
+
+      function montar() {
+        if (!d.fotos.length || d.montando || d.convertendo || !podeRefazer()) return;
+        mudar(Object.assign({}, SEM_MONTAGEM, {montando: true}));
+        carregarLayoutDaLoja(d.conta).then(function(layout) {
+          return montarFotosDoAnuncio(Object.assign({
+            layout: layout, conta: d.conta, marcaPeca: d.marca.trim(), fotos: d.fotos, compat: d.compat,
+          }, textosAtuais()));
+        }).then(function(r) {
+          if (!r || r.erro) throw new Error((r && r.erro) || 'a montagem voltou vazia');
+          mudar({montando: false, montadas: r.fotos, pecas: r.pecas, layout: r.layout,
+            faltandoArte: (r.faltando || []).join(' · ')});
+        }).catch(function(err) { mudar({montando: false}); alert('não consegui montar: ' + err.message); });
+      }
+
+      function nomeDoArquivo(i) {
+        var base = (d.nome.trim() || d.marca.trim() || 'foto').replace(/[\\/:*?"<>|]+/g, '-');
+        return base + ' - ' + d.conta + ' - ' + (i + 1) + (i === 0 ? ' capa' : '') + '.jpg';
+      }
+      // Desenha de novo antes de baixar: com o editor aberto, a miniatura ainda mostra a
+      // foto de antes do ajuste, e era essa versão velha que iria pro computador dele.
+      function baixar(indice) {
+        if (d.baixando) return;
+        mudar({baixando: true});
+        redesenhar().then(function(prontas) {
+          if (!prontas) throw new Error('monte as fotos primeiro');
+          var quais = indice == null ? prontas.map(function(_m, i) { return i; }) : [indice];
+          // Um respiro entre os arquivos: o navegador descarta downloads pedidos juntos.
+          return quais.reduce(function(fila, i) {
+            return fila.then(function() {
+              baixarArquivo(prontas[i].arquivo, nomeDoArquivo(i));
+              return new Promise(function(ok) { setTimeout(ok, 400); });
+            });
+          }, Promise.resolve());
+        }).then(function() { mudar({baixando: false}); })
+          .catch(function(err) { mudar({baixando: false}); alert('não consegui baixar: ' + err.message); });
+      }
+
+      function trocarPecas(novas, layout) {
+        mudar(layout ? {pecas: novas, layout: layout} : {pecas: novas});
+        redesenhar();
+      }
+
+      var ocupado = d.montando || d.convertendo;
+      var campo = 'w-full bg-slate-900 text-slate-100 rounded px-2 py-1.5 border border-slate-600 text-sm';
+      var rotulo = 'text-xs text-slate-400 block mb-1';
+      var secundaria = d.editando ? Math.max(0, d.editando.indice - 1) : 0;
+      var pecaAberta = d.editando ? (d.editando.tipo === 'capa' ? 0 : secundaria) : 0;
+
+      return e('div', {className: 'bg-slate-800 border border-slate-700 rounded-xl p-4 space-y-4',
+          tabIndex: -1,   // clicar na tela já faz o Ctrl+V cair aqui
+          onPaste: function(ev) {
+            var arquivos = Array.prototype.slice.call((ev.clipboardData && ev.clipboardData.items) || [])
+              .filter(function(x) { return x.kind === 'file' && /^image\//.test(x.type); })
+              .map(function(x) { return x.getAsFile(); });
+            if (!arquivos.length) return;
+            ev.preventDefault();
+            escolherFotos(arquivos);
+          },
+          onDragOver: function(ev) { ev.preventDefault(); },
+          onDrop: function(ev) { ev.preventDefault(); escolherFotos(ev.dataTransfer && ev.dataTransfer.files); }},
+
+        e('div', {className: 'flex flex-wrap items-center gap-3'},
+          e('div', null,
+            e('div', {className: 'text-lg font-bold text-white'}, '🎨 Montar fotos'),
+            e('div', {className: 'text-xs text-slate-400'}, 'Monte, ajuste e baixe. Nada é alterado no Mercado Livre: você coloca a foto no anúncio.')),
+          (d.fotos.length > 0 || d.compat.length > 0) && !ocupado && e('button', {onClick: function() {
+            if (!confirm('Limpar tudo e começar outra montagem?')) return;
+            rascunhoMontador = Object.assign({}, RASCUNHO_VAZIO, {conta: d.conta});
+            mudar({});
+          }, className: 'ml-auto text-xs text-slate-400 underline'}, 'limpar e começar outra')),
+
+        e('div', {className: 'grid grid-cols-1 md:grid-cols-3 gap-3'},
+          e('div', null,
+            e('label', {className: rotulo}, 'Loja'),
+            e('div', {className: 'flex gap-2'}, ['KMP', 'ERP', 'LTS'].map(function(c) {
+              return e('button', {key: c, disabled: ocupado, onClick: function() {
+                if (c !== d.conta && podeRefazer()) mudar(Object.assign({}, SEM_MONTAGEM, {conta: c}));
+              }, className: 'flex-1 px-3 py-1.5 rounded text-sm font-bold ' +
+                (c === d.conta ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-slate-600 text-slate-300')}, c);
+            }))),
+          e('div', null,
+            e('label', {className: rotulo}, 'Marca da peça (escolhe a caixa)'),
+            e('input', {value: d.marca, list: 'caixas-do-montador', placeholder: 'ex.: GBM', disabled: ocupado,
+              onChange: function(ev) { mudar({marca: ev.target.value.toUpperCase(), montagemVelha: temMontagem}); }, className: campo}),
+            e('datalist', {id: 'caixas-do-montador'}, caixas.map(function(n) { return e('option', {key: n, value: n}); }))),
+          e('div', null,
+            e('label', {className: rotulo}, 'Nome pra salvar (opcional)'),
+            e('input', {value: d.nome, placeholder: 'ex.: BCE218',
+              onChange: function(ev) { mudar({nome: ev.target.value}); }, className: campo}))),
+
+        e('div', null,
+          e('label', {className: rotulo}, 'Fotos do produto (a 1ª vai na capa)'),
+          e('div', {className: 'text-xs text-blue-300 mb-2'}, '💡 Copie a imagem e aperte Ctrl+V aqui, ou arraste a foto pra cá. Dá pra usar até 3 fotos.'),
+          e('div', {className: 'flex flex-wrap gap-2 items-center'},
+            d.fotos.map(function(f, i) {
+              return e('div', {key: i, className: 'relative'},
+                e('img', {src: miniaturaDe(f), className: 'w-20 h-20 object-contain bg-white rounded ' + (i > 2 ? 'opacity-40' : '')}),
+                !ocupado && e('button', {title: 'tirar esta foto', onClick: function() {
+                  if (!podeRefazer()) return;
+                  mudar(Object.assign({}, SEM_MONTAGEM, {fotos: d.fotos.filter(function(_x, j) { return j !== i; })}));
+                }, className: 'absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-5 h-5 text-xs'}, '✕'));
+            }),
+            e('label', {className: 'w-20 h-20 border-2 border-dashed border-slate-600 rounded flex items-center justify-center text-slate-400 text-xs cursor-pointer hover:border-blue-400'},
+              d.convertendo ? '⏳' : '+ foto',
+              e('input', {type: 'file', accept: 'image/*', multiple: true, disabled: ocupado, className: 'hidden',
+                onChange: function(ev) { escolherFotos(ev.target.files); ev.target.value = ''; }}))),
+          d.fotos.length > 0 && d.fotos.length < 3 && e('div', {className: 'text-xs text-slate-400 mt-1'},
+            'Com menos de 3 fotos, a 3ª e a 4ª saem iguais: baixe só uma delas ou ajuste a outra.'),
+          d.fotos.length > 3 && e('div', {className: 'text-xs text-amber-300 mt-1'}, '⚠ só as 3 primeiras entram na montagem')),
+
+        e('div', {className: 'border border-slate-700 rounded-lg p-3 space-y-2'},
+          e('div', {className: 'flex flex-wrap items-center gap-3'},
+            e('span', {className: 'text-xs text-slate-300'}, 'Carros compatíveis (colocam o logo e os carros na foto)'),
+            d.compat.length > 0 && e('span', {className: 'text-xs text-emerald-300'}, '✓ ' + d.compat.length + ' marcado(s)'),
+            e('button', {onClick: function() { mudar({compatAberta: !d.compatAberta}); },
+              className: 'text-xs text-blue-300 underline'}, d.compatAberta ? '▾ fechar' : '▸ escolher')),
+          d.compatAberta && e(SeletorCompat, {conta: d.conta, marcados: d.compat, travado: ocupado,
+            onMudar: function(lista) { mudar({compat: lista, montagemVelha: temMontagem}); },
+            onPronto: function() { mudar({compatAberta: false}); }})),
+
+        e('div', {className: 'grid grid-cols-1 md:grid-cols-3 gap-3'},
+          [['textoTopo', 'Texto da 2ª foto', 'APLICADO NO MOTOR 2.4\n2000 A 2007'],
+           ['codigos', 'Códigos da 3ª e 4ª foto (um por linha)', '7.02550.71\nF000TE159A'],
+           ['frases', 'Frases (uma por linha)', FRASES_PADRAO.slice(0, 3).join('\n')]].map(function(c) {
+            var ehTexto = c[0] === 'codigos';
+            return e('div', {key: c[0]},
+              e('label', {className: rotulo}, c[1]),
+              e('textarea', {value: ehTexto ? d.codigos : d[c[0]].join('\n'), rows: 3, placeholder: c[2], disabled: ocupado,
+                onChange: function(ev) {
+                  var novo = {}; novo[c[0]] = ehTexto ? ev.target.value : ev.target.value.split('\n');
+                  mudar(novo);
+                }, className: campo + ' text-xs'}));
+          })),
+        e('div', {className: 'text-[11px] text-slate-500'}, 'Tudo aqui é opcional. Sem texto na 2ª foto, usamos os carros marcados; sem frases, usamos as padrão.'),
+
+        e('div', {className: 'flex flex-wrap items-center gap-3'},
+          e('button', {onClick: montar, disabled: !d.fotos.length || ocupado,
+            className: 'px-5 py-2 rounded text-sm font-bold ' +
+              (!d.fotos.length || ocupado ? 'bg-slate-700 text-slate-400' : 'bg-purple-700 hover:bg-purple-600 text-white')},
+            d.montando ? '⏳ montando...' : temMontagem ? '🎨 Montar de novo' : '🎨 Montar no padrão da ' + d.conta),
+          temMontagem && e('button', {onClick: function() { baixar(null); }, disabled: d.baixando,
+            className: 'px-5 py-2 rounded text-sm font-bold text-white ' + (d.baixando ? 'bg-slate-700' : 'bg-emerald-700 hover:bg-emerald-600')},
+            d.baixando ? '⏳ baixando...' : '⬇ Baixar todas (' + d.montadas.length + ')'),
+          !d.fotos.length && e('span', {className: 'text-xs text-slate-500'}, 'coloque uma foto do produto pra começar')),
+        d.montagemVelha && temMontagem && e('div', {className: 'text-xs text-amber-300'},
+          '⚠ você mudou a marca ou os carros depois de montar. Clique em "Montar de novo" pra atualizar a caixa, o logo e os carros (os ajustes feitos se perdem).'),
+        d.faltandoArte && e('div', {className: 'text-xs text-amber-300'}, '⚠ não achei: ' + d.faltandoArte + '. Dá pra colocar no editor.'),
+
+        temMontagem && e('div', {className: 'flex flex-wrap gap-3'},
+          d.montadas.map(function(m, i) {
+            var aberta = d.editando && d.editando.indice === i;
+            return e('div', {key: i, className: 'flex flex-col items-center gap-1'},
+              e('img', {src: m.previa, title: 'clique pra ajustar',
+                onClick: function() { mudar({editando: {tipo: m.tipo, indice: i}}); redesenhar(); },
+                className: 'w-44 h-44 object-contain bg-white rounded cursor-pointer border-2 ' + (aberta ? 'border-blue-400' : 'border-slate-600')}),
+              e('div', {className: 'flex items-center gap-2 text-xs'},
+                e('span', {className: 'text-slate-400'}, i === 0 ? 'capa' : (i + 1) + 'ª foto'),
+                e('button', {onClick: function() { mudar({editando: {tipo: m.tipo, indice: i}}); redesenhar(); },
+                  className: 'text-blue-300 underline'}, 'ajustar'),
+                e('button', {onClick: function() { baixar(i); }, disabled: d.baixando,
+                  className: 'text-emerald-300 underline'}, '⬇ baixar')));
+          })),
+
+        temMontagem && d.editando && d.pecas && e('div', {className: 'border-t border-slate-700 pt-3'},
+          e(EditorMontagem, {
+            key: d.editando.indice,   // cada foto abre o editor limpo (desfazer e zoom são dela)
+            tipo: d.editando.tipo, conta: d.conta, indice: secundaria,
+            // Só existe uma peça por foto crua: com 1 foto, as 3 secundárias usam a mesma.
+            pecas: d.pecas[pecaAberta] || d.pecas[d.pecas.length - 1],
+            layout: d.layout || LAYOUT_PADRAO,
+            textoTopo: secundaria === 0 ? textoDaSegunda() : codigosAtuais(),
+            frases: frasesAtuais(),
+            onMudar: function(novo) { mudar({layout: Object.assign({}, novo)}); },
+            nomeSugerido: function(peca) {
+              if (peca === 'caixa') return d.marca.trim();
+              if (peca === 'selo' || peca === 'marca') return d.conta;
+              var partes = String((d.compat[0] && d.compat[0].nome) || '').split(' ');
+              if (peca === 'logo') return semAcento(partes[0]);
+              if (peca === 'carros') return semAcento(partes.slice(0, 2).join(' '));
+              return '';
+            },
+            onRemoverCarro: function(indice) {
+              var L = d.layout || clonarLayout();
+              [L.capa, secDe(L)].forEach(function(l) {
+                if (l.carros && l.carros.itens) l.carros.itens.splice(indice, 1);
+              });
+              trocarPecas(d.pecas.map(function(p) {
+                return Object.assign({}, p, {carrosOpcoes: (p.carrosOpcoes || []).filter(function(_x, i) { return i !== indice; })});
+              }), L);
+            },
+            // O produto é de CADA foto; caixa, logo, selo, marca d'água e carros são de todas.
+            onTrocarPeca: function(peca, imagem, _nome, indiceCarro) {
+              if (!imagem) return;
+              var soNesta = Math.min(pecaAberta, d.pecas.length - 1);
+              trocarPecas(d.pecas.map(function(p, iFoto) {
+                var copia = Object.assign({}, p);
+                if (peca === 'carros') {
+                  var lista = (copia.carrosOpcoes || []).slice();
+                  if (indiceCarro != null && lista[indiceCarro]) lista[indiceCarro] = [imagem];
+                  else lista.push([imagem]);
+                  copia.carrosOpcoes = lista.slice(0, 5);
+                } else if (peca !== 'produto' || iFoto === soNesta) {
+                  copia[peca] = imagem;
+                }
+                return copia;
+              }));
+            },
+            onPadrao: function() { mudar({layout: clonarLayout()}); redesenhar(); },
+            onSalvarLoja: function() {
+              salvarLayoutDaLoja(d.conta, d.layout || LAYOUT_PADRAO).then(function(r) {
+                alert(r && r.error ? 'não consegui salvar: ' + r.error.message
+                  : 'Pronto: as próximas montagens da ' + d.conta + ' já saem assim.');
+              });
+            },
+            onFechar: function() { mudar({editando: null}); redesenhar(); },
+          })));
+    }
+
     // Aceita "1.234,56", "1234,56" e "1234.56".
     function precoParaNumeroGlobal(v) {
       if (v == null) return 0;
@@ -8288,6 +8601,10 @@
                   onClick: function() { setAnunciosSubTab('criar'); },
                   className: 'px-4 py-2 rounded-lg text-sm font-bold transition-colors ' + (anunciosSubTab === 'criar' ? 'bg-blue-600 text-white' : 'bg-slate-800 border border-slate-600 text-slate-300 hover:border-slate-400')
                 }, '➕ Criar novo anúncio'),
+                e('button', {
+                  onClick: function() { setAnunciosSubTab('fotos'); },
+                  className: 'px-4 py-2 rounded-lg text-sm font-bold transition-colors ' + (anunciosSubTab === 'fotos' ? 'bg-blue-600 text-white' : 'bg-slate-800 border border-slate-600 text-slate-300 hover:border-slate-400')
+                }, '🎨 Montar fotos'),
                 // Era a aba "Análise" do topo; virou sub-aba aqui (Matheus, 17/09/2026).
                 e('button', {
                   onClick: function() { setAnunciosSubTab('pontuacao'); },
@@ -8301,6 +8618,8 @@
               ),
 
               anunciosSubTab === 'pontuacao' && e(AbaAnalise),
+
+              anunciosSubTab === 'fotos' && e(MontadorFotos),
 
               anunciosSubTab === 'criar' && e('div', {className: 'space-y-4 max-w-2xl'},
                 e('div', {className: 'bg-slate-800 border border-slate-700 p-5 rounded-lg space-y-4'},
