@@ -283,12 +283,29 @@ Deno.serve(async (req: Request) => {
       const avisos: string[] = ["embalagem de fábrica: só dá pra preencher no painel do ML"];
 
       // Descrição: a que ele completou no cartão (aplicações, códigos, conteúdo da caixa).
-      const respDesc = await fetch(`https://api.mercadolibre.com/items/${novo.id}/description`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ plain_text: (descricao && String(descricao).trim()) ? descricao : DESCRICAO_PADRAO }),
-      });
-      if (!respDesc.ok) avisos.push("descrição não foi gravada");
+      //
+      // Até 3 tentativas, e o MOTIVO do ML no aviso. Em 04/12/2026 a primeira descrição
+      // criada pela aba Anunciar (MLB8101900832, LTS) não gravou e o aviso dizia só "não foi
+      // gravada": o texto padrão, mandado logo depois à mão, entrou de primeira — mas sem a
+      // resposta do ML não dava pra saber se tinha sido o texto dele ou o anúncio ainda não
+      // estar pronto um segundo após nascer. Falha passageira (5xx, 404 de item recém-criado)
+      // tenta de novo; recusa de conteúdo (400) não adianta repetir, então vai direto pro aviso.
+      const textoDesc = (descricao && String(descricao).trim()) ? descricao : DESCRICAO_PADRAO;
+      let motivoDesc = "";
+      for (let tentativa = 1; tentativa <= 3; tentativa++) {
+        const respDesc = await fetch(`https://api.mercadolibre.com/items/${novo.id}/description`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ plain_text: textoDesc }),
+        });
+        if (respDesc.ok) { motivoDesc = ""; break; }
+        const det = await respDesc.json().catch(() => ({}));
+        const causas = Array.isArray(det.cause) ? det.cause.map((c: any) => c.message || c.code).filter(Boolean) : [];
+        motivoDesc = `${respDesc.status} ${causas.join(" · ") || det.message || det.error || ""}`.trim();
+        if (respDesc.status === 400 || respDesc.status === 403) break;
+        await new Promise((r) => setTimeout(r, tentativa * 1500));
+      }
+      if (motivoDesc) avisos.push(`descrição não foi gravada (o ML disse: ${motivoDesc}) — cole no painel do ML`);
 
       // Compatibilidade: tenta no item; se o ML pedir, vai pelo user-product (igual à clonagem).
       let compatSalvas = 0;
