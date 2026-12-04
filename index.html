@@ -2645,7 +2645,8 @@
         e('div', {className: 'flex flex-wrap items-center gap-3'},
           e('span', {className: 'text-xs font-bold text-slate-400'}, it.marca),
           e('span', {className: 'text-sm font-bold text-white'}, it.sku),
-          e('span', {className: 'text-xs text-amber-400'}, it.unidades + ' un. paradas'),
+          // Só vem do Estoque parado. Na aba Anunciar a peça é digitada e não tem esse número.
+          it.unidades != null && e('span', {className: 'text-xs text-amber-400'}, it.unidades + ' un. paradas'),
           e('span', {className: 'ml-auto text-xs ' + (faltando.length ? 'text-slate-500' : 'text-emerald-400')},
             estado.ok ? '' : faltando.length ? 'falta: ' + faltando.join(', ') : '✓ pronto pra criar'),
           !estado.ok && !props.criando && e('button', {onClick: props.onTirar, title: 'tirar da fila',
@@ -3477,6 +3478,88 @@
             criando ? '⏳ Criando...' : '🚀 Criar ' + n + ' anúncio(s) pausado(s)')));
     }
 
+    // ── Anunciar (avulso) ───────────────────────────────────────────────────────
+    //
+    // Pedido do Matheus em 04/12/2026: criar anúncio SEM partir do Estoque parado, com a
+    // mesma tela completa de lá (fotos montadas, compatibilidade, medidas, Flex). É o
+    // MESMO FilaCriacao — só muda de onde vem a peça: aqui ela é digitada, marca e código,
+    // mesmo que ainda não esteja no estoque. Entrou no lugar da antiga "Criar novo
+    // anúncio", que não tinha nada disso (ele escolheu trocar, em vez de manter as duas).
+    //
+    // Marca e código em campos SEPARADOS de propósito: o SKU do anúncio sai como
+    // "MARCA: CÓDIGO", que é o que a patrulha lê pra saber se tem peça. Anúncio com SKU
+    // fora desse padrão fica invisível pro controle de estoque — foram 9 desses na
+    // auditoria de 25/11, quase todos criados digitando o SKU inteiro num campo só.
+    function AbaAnunciar() {
+      var filaSt = useState([]); var fila = filaSt[0]; var setFila = filaSt[1];
+      var marcaSt = useState(''); var marca = marcaSt[0]; var setMarca = marcaSt[1];
+      var skuSt = useState(''); var sku = skuSt[0]; var setSku = skuSt[1];
+      var erroSt = useState(''); var erro = erroSt[0]; var setErro = erroSt[1];
+      // Peças digitadas que não estão no estoque. Não impede: é um aviso.
+      var foraSt = useState({}); var fora = foraSt[0]; var setFora = foraSt[1];
+
+      function adicionar() {
+        var m = marca.trim().toUpperCase();
+        var s = sku.trim().toUpperCase();
+        if (!m || !s) { setErro('Preencha a marca e o código.'); return; }
+        if (m.indexOf(':') !== -1 || s.indexOf(':') !== -1) {
+          setErro('Sem dois-pontos: a marca vai num campo e o código no outro — o sistema junta os dois.');
+          return;
+        }
+        var chave = m + '|' + s;
+        if (fila.some(function(x) { return x.chave === chave; })) { setErro('Essa peça já está na fila.'); return; }
+        setErro('');
+        setFila(fila.concat([{chave: chave, marca: m, sku: s, unidades: null, preco: null}]));
+        setSku('');   // a marca fica: quase sempre o próximo é da mesma
+        supabase.from('estoque').select('sku').ilike('marca', m).ilike('sku', s).limit(1).then(function(r) {
+          if (r.error || (r.data && r.data.length)) return;
+          setFora(function(a) { var n = Object.assign({}, a); n[chave] = true; return n; });
+        });
+      }
+
+      function tirar(chave) {
+        setFila(fila.filter(function(x) { return x.chave !== chave; }));
+        setFora(function(a) { var n = Object.assign({}, a); delete n[chave]; return n; });
+      }
+
+      var avisos = fila.filter(function(x) { return fora[x.chave]; });
+      var campo = 'bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm';
+
+      return e('div', {className: 'space-y-4'},
+        e('div', {className: 'bg-slate-800 border border-slate-700 p-5 rounded-lg space-y-3 max-w-3xl'},
+          e('h2', {className: 'text-lg font-bold'}, '📢 Anunciar'),
+          e('p', {className: 'text-slate-400 text-sm'},
+            'Digite a marca e o código da peça e coloque na fila. Abre a mesma tela do Estoque parado: ' +
+            'fotos montadas, características, compatibilidade, medidas e preço. Dá pra pôr várias de uma vez.'),
+          e('div', {className: 'flex flex-wrap gap-2 items-end'},
+            e('div', null,
+              e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Marca'),
+              e('input', {type: 'text', value: marca, placeholder: 'Ex: GBM',
+                onChange: function(ev) { setMarca(ev.target.value); },
+                className: campo + ' w-40 uppercase'})),
+            e('div', null,
+              e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Código (SKU)'),
+              e('input', {type: 'text', value: sku, placeholder: 'Ex: FD5S6G8A586AB',
+                onChange: function(ev) { setSku(ev.target.value); },
+                onKeyDown: function(ev) { if (ev.key === 'Enter') adicionar(); },
+                className: campo + ' w-56 uppercase'})),
+            e('button', {onClick: adicionar,
+              className: 'bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-bold'}, '+ Pôr na fila')),
+          (marca.trim() || sku.trim()) && e('div', {className: 'text-xs text-slate-500'},
+            'SKU do anúncio: ', e('span', {className: 'text-slate-300 font-mono'},
+              (marca.trim().toUpperCase() || 'MARCA') + ': ' + (sku.trim().toUpperCase() || 'CÓDIGO'))),
+          erro && e('div', {className: 'text-xs text-red-300'}, '⚠ ' + erro),
+          avisos.length > 0 && e('div', {className: 'text-xs text-amber-300 bg-amber-900 bg-opacity-25 border border-amber-800 rounded px-3 py-2'},
+            '⚠ Não estão no estoque: ' + avisos.map(function(x) { return x.marca + ': ' + x.sku; }).join(', ') +
+            '. Dá pra anunciar, mas o sistema não vai conseguir pausar sozinho quando a peça acabar. ' +
+            'Confira se a grafia está igual à do estoque, ou cadastre a peça lá.')),
+        fila.length > 0 && e(FilaCriacao, {
+          itens: fila,
+          onTirar: tirar,
+          onFechar: function() { setFila([]); setFora({}); },
+        }));
+    }
+
     function TelaLogin(props) {
       var perfilSelState = useState(null);
       var perfilSel = perfilSelState[0];
@@ -4122,184 +4205,6 @@
       var anunciosReativarErroState = useState('');
       var anunciosReativarErro = anunciosReativarErroState[0];
       var setAnunciosReativarErro = anunciosReativarErroState[1];
-
-      // Estados do formulário "Criar novo anúncio"
-      var novoAnuncioContaState = useState('KMP');
-      var novoAnuncioConta = novoAnuncioContaState[0];
-      var setNovoAnuncioConta = novoAnuncioContaState[1];
-
-      var novoAnuncioTituloState = useState('');
-      var novoAnuncioTitulo = novoAnuncioTituloState[0];
-      var setNovoAnuncioTitulo = novoAnuncioTituloState[1];
-
-      var novoAnuncioPrecoState = useState('');
-      var novoAnuncioPreco = novoAnuncioPrecoState[0];
-      var setNovoAnuncioPreco = novoAnuncioPrecoState[1];
-
-      var novoAnuncioQuantidadeState = useState('89');
-      var novoAnuncioQuantidade = novoAnuncioQuantidadeState[0];
-      var setNovoAnuncioQuantidade = novoAnuncioQuantidadeState[1];
-
-      var novoAnuncioSkuState = useState('');
-      var novoAnuncioSku = novoAnuncioSkuState[0];
-      var setNovoAnuncioSku = novoAnuncioSkuState[1];
-
-      var categoriasSugeridasState = useState([]);
-      var categoriasSugeridas = categoriasSugeridasState[0];
-      var setCategoriasSugeridas = categoriasSugeridasState[1];
-
-      var categoriaEscolhidaState = useState(null);
-      var categoriaEscolhida = categoriaEscolhidaState[0];
-      var setCategoriaEscolhida = categoriaEscolhidaState[1];
-
-      var buscandoCategoriaState = useState(false);
-      var buscandoCategoria = buscandoCategoriaState[0];
-      var setBuscandoCategoria = buscandoCategoriaState[1];
-
-      var atributosObrigatoriosState = useState([]);
-      var atributosObrigatorios = atributosObrigatoriosState[0];
-      var setAtributosObrigatorios = atributosObrigatoriosState[1];
-
-      var valoresAtributosState = useState({});
-      var valoresAtributos = valoresAtributosState[0];
-      var setValoresAtributos = valoresAtributosState[1];
-
-      var fotosSelecionadasState = useState([]);
-      var fotosSelecionadas = fotosSelecionadasState[0];
-      var setFotosSelecionadas = fotosSelecionadasState[1];
-
-      var dragFotoIdxState = useState(null);
-      var dragFotoIdx = dragFotoIdxState[0];
-      var setDragFotoIdx = dragFotoIdxState[1];
-
-      var novoAnuncioAlturaState = useState('10');
-      var novoAnuncioAltura = novoAnuncioAlturaState[0];
-      var setNovoAnuncioAltura = novoAnuncioAlturaState[1];
-
-      var novoAnuncioLarguraState = useState('10');
-      var novoAnuncioLargura = novoAnuncioLarguraState[0];
-      var setNovoAnuncioLargura = novoAnuncioLarguraState[1];
-
-      var novoAnuncioComprimentoState = useState('15');
-      var novoAnuncioComprimento = novoAnuncioComprimentoState[0];
-      var setNovoAnuncioComprimento = novoAnuncioComprimentoState[1];
-
-      var novoAnuncioPesoState = useState('0,3');
-      var novoAnuncioPeso = novoAnuncioPesoState[0];
-      var setNovoAnuncioPeso = novoAnuncioPesoState[1];
-
-      function formatarMoedaDigitando(valorDigitado) {
-        var digitos = valorDigitado.replace(/\D/g, '');
-        if (!digitos) return '';
-        digitos = digitos.replace(/^0+(?=\d)/, '');
-        while (digitos.length < 3) digitos = '0' + digitos;
-        var centavos = digitos.slice(-2);
-        var inteiro = digitos.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-        return inteiro + ',' + centavos;
-      }
-      function precoParaNumero(valorFormatado) {
-        return parseFloat(String(valorFormatado || '').replace(/\./g, '').replace(',', '.')) || 0;
-      }
-
-      var criandoAnuncioState = useState(false);
-      var criandoAnuncio = criandoAnuncioState[0];
-      var setCriandoAnuncio = criandoAnuncioState[1];
-
-      var progressoCriacaoState = useState('');
-      var progressoCriacao = progressoCriacaoState[0];
-      var setProgressoCriacao = progressoCriacaoState[1];
-
-      var resultadoCriacaoState = useState(null);
-      var resultadoCriacao = resultadoCriacaoState[0];
-      var setResultadoCriacao = resultadoCriacaoState[1];
-
-      var erroCriacaoState = useState('');
-      var erroCriacao = erroCriacaoState[0];
-      var setErroCriacao = erroCriacaoState[1];
-
-      function buscarCategoriaSugerida() {
-        if (!novoAnuncioTitulo.trim()) return;
-        setBuscandoCategoria(true);
-        setCategoriaEscolhida(null);
-        setAtributosObrigatorios([]);
-        fetch('https://pylkufhziohxvwbbaued.supabase.co/functions/v1/ml-criar-anuncio?acao=sugerir_categoria&conta=' + novoAnuncioConta + '&titulo=' + encodeURIComponent(novoAnuncioTitulo))
-          .then(function(r) { return r.json(); })
-          .then(function(dados) {
-            setBuscandoCategoria(false);
-            setCategoriasSugeridas(Array.isArray(dados) ? dados : []);
-          })
-          .catch(function() { setBuscandoCategoria(false); });
-      }
-
-      function escolherCategoria(cat) {
-        setCategoriaEscolhida(cat);
-        setValoresAtributos({});
-        fetch('https://pylkufhziohxvwbbaued.supabase.co/functions/v1/ml-criar-anuncio?acao=atributos&conta=' + novoAnuncioConta + '&categoria_id=' + cat.category_id)
-          .then(function(r) { return r.json(); })
-          .then(function(dados) {
-            setAtributosObrigatorios(Array.isArray(dados) ? dados : []);
-          });
-      }
-
-      function criarNovoAnuncio() {
-        if (!categoriaEscolhida) { alert('Escolha a categoria primeiro.'); return; }
-        if (!novoAnuncioPreco || !novoAnuncioQuantidade) { alert('Preencha preço e quantidade.'); return; }
-        var faltando = atributosObrigatorios.filter(function(a) { return !valoresAtributos[a.id] || !valoresAtributos[a.id].trim(); });
-        if (faltando.length > 0) { alert('Preencha os campos obrigatórios: ' + faltando.map(function(a) { return a.nome; }).join(', ')); return; }
-
-        setCriandoAnuncio(true);
-        setErroCriacao('');
-        setResultadoCriacao(null);
-        setProgressoCriacao('Enviando fotos...');
-
-        var uploads = fotosSelecionadas.map(function(file) {
-          var fd = new FormData();
-          fd.append('file', file);
-          return fetch('https://pylkufhziohxvwbbaued.supabase.co/functions/v1/ml-criar-anuncio?acao=upload_foto&conta=' + novoAnuncioConta, { method: 'POST', body: fd })
-            .then(function(r) { return r.json(); });
-        });
-
-        Promise.all(uploads).then(function(resultados) {
-          var falhaFoto = resultados.find(function(r) { return !r.picture_id; });
-          if (falhaFoto) throw new Error('Falha ao subir uma das fotos: ' + JSON.stringify(falhaFoto));
-          var pictureIds = resultados.map(function(r) { return r.picture_id; });
-
-          setProgressoCriacao('Criando anúncio...');
-          var atributosPayload = atributosObrigatorios.map(function(a) {
-            var val = valoresAtributos[a.id];
-            var opcao = (a.valores || []).find(function(v) { return v.nome === val; });
-            return opcao ? { id: a.id, value_name: opcao.nome, value_id: opcao.id } : { id: a.id, value_name: val };
-          });
-
-          return fetch('https://pylkufhziohxvwbbaued.supabase.co/functions/v1/ml-criar-anuncio?acao=criar', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conta: novoAnuncioConta,
-              titulo: novoAnuncioTitulo,
-              categoria_id: categoriaEscolhida.category_id,
-              preco: precoParaNumero(novoAnuncioPreco),
-              quantidade: parseInt(novoAnuncioQuantidade),
-              sku: novoAnuncioSku,
-              atributos: atributosPayload,
-              picture_ids: pictureIds,
-              comprimento: novoAnuncioComprimento,
-              largura: novoAnuncioLargura,
-              altura: novoAnuncioAltura,
-              peso: Math.round(precoParaNumero(novoAnuncioPeso) * 1000),
-            }),
-          }).then(function(r) { return r.json(); });
-        }).then(function(dados) {
-          setCriandoAnuncio(false);
-          setProgressoCriacao('');
-          if (dados.erro) { setErroCriacao(dados.erro + ': ' + JSON.stringify(dados.detalhe || '')); return; }
-          setResultadoCriacao(dados);
-        }).catch(function(err) {
-          setCriandoAnuncio(false);
-          setProgressoCriacao('');
-          setErroCriacao(err.message);
-        });
-      }
 
       // Qual origem foi escolhida quando o produto existe em mais de 1 loja (chave: marca|sku -> conta)
       var anunciosOrigemEscolhidaState = useState({});
@@ -8687,7 +8592,7 @@
                 e('button', {
                   onClick: function() { setAnunciosSubTab('criar'); },
                   className: 'px-4 py-2 rounded-lg text-sm font-bold transition-colors ' + (anunciosSubTab === 'criar' ? 'bg-blue-600 text-white' : 'bg-slate-800 border border-slate-600 text-slate-300 hover:border-slate-400')
-                }, '➕ Criar novo anúncio'),
+                }, '📢 Anunciar'),
                 e('button', {
                   onClick: function() { setAnunciosSubTab('fotos'); },
                   className: 'px-4 py-2 rounded-lg text-sm font-bold transition-colors ' + (anunciosSubTab === 'fotos' ? 'bg-blue-600 text-white' : 'bg-slate-800 border border-slate-600 text-slate-300 hover:border-slate-400')
@@ -8708,189 +8613,7 @@
 
               anunciosSubTab === 'fotos' && e(MontadorFotos),
 
-              anunciosSubTab === 'criar' && e('div', {className: 'space-y-4 max-w-2xl'},
-                e('div', {className: 'bg-slate-800 border border-slate-700 p-5 rounded-lg space-y-4'},
-                  e('h2', {className: 'text-lg font-bold'}, '➕ Criar novo anúncio do zero'),
-                  e('p', {className: 'text-slate-400 text-sm'}, 'Cria direto na loja escolhida, já pausado pra você revisar antes de ativar. Depois use "Clonar entre lojas" pra replicar nas outras.'),
-
-                  e('div', null,
-                    e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Loja'),
-                    e('select', {
-                      value: novoAnuncioConta,
-                      onChange: function(ev) { setNovoAnuncioConta(ev.target.value); },
-                      className: 'bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                    },
-                      e('option', {value: 'KMP'}, 'KMP'),
-                      e('option', {value: 'ERP'}, 'ERP'),
-                      e('option', {value: 'LTS'}, 'LTS')
-                    )
-                  ),
-
-                  e('div', null,
-                    e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Título do anúncio'),
-                    e('div', {className: 'flex gap-2'},
-                      e('input', {
-                        type: 'text', value: novoAnuncioTitulo,
-                        onChange: function(ev) { setNovoAnuncioTitulo(ev.target.value); },
-                        placeholder: 'Ex: Sensor de Temperatura Gol G4 1.0 1.6',
-                        className: 'flex-1 bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                      }),
-                      e('button', {
-                        onClick: buscarCategoriaSugerida,
-                        disabled: buscandoCategoria,
-                        className: 'bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-bold ' + (buscandoCategoria ? 'opacity-60 cursor-wait' : '')
-                      }, buscandoCategoria ? '⏳' : 'Sugerir categoria')
-                    )
-                  ),
-
-                  categoriasSugeridas.length > 0 && !categoriaEscolhida && e('div', {className: 'space-y-1'},
-                    e('div', {className: 'text-xs text-slate-400'}, 'Escolha a categoria:'),
-                    categoriasSugeridas.map(function(cat, idx) {
-                      return e('button', {
-                        key: idx,
-                        onClick: function() { escolherCategoria(cat); },
-                        className: 'block w-full text-left bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded text-sm'
-                      }, cat.category_name + ' (' + cat.domain_name + ')');
-                    })
-                  ),
-
-                  categoriaEscolhida && e('div', {className: 'bg-emerald-900 bg-opacity-30 border border-emerald-800 rounded p-3 flex items-center justify-between'},
-                    e('span', {className: 'text-emerald-300 text-sm'}, '✅ Categoria: ' + categoriaEscolhida.category_name),
-                    e('button', {
-                      onClick: function() { setCategoriaEscolhida(null); setAtributosObrigatorios([]); },
-                      className: 'text-slate-400 hover:text-white text-xs'
-                    }, 'trocar')
-                  ),
-
-                  categoriaEscolhida && e('div', {className: 'grid grid-cols-2 gap-3'},
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Preço (R$)'),
-                      e('input', {
-                        type: 'text', inputMode: 'numeric', value: novoAnuncioPreco,
-                        onChange: function(ev) { setNovoAnuncioPreco(formatarMoedaDigitando(ev.target.value)); },
-                        placeholder: '0,00',
-                        className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                      })
-                    ),
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Quantidade anunciada'),
-                      e('input', {
-                        type: 'number', value: novoAnuncioQuantidade,
-                        onChange: function(ev) { setNovoAnuncioQuantidade(ev.target.value); },
-                        className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                      })
-                    ),
-                    e('div', {className: 'col-span-2'},
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'SKU (formato MARCA: SKU)'),
-                      e('input', {
-                        type: 'text', value: novoAnuncioSku,
-                        onChange: function(ev) { setNovoAnuncioSku(ev.target.value); },
-                        placeholder: 'Ex: GBM: DKITGMCRUZE',
-                        className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                      })
-                    ),
-                    e('div', {className: 'col-span-2 text-xs text-slate-400 font-bold uppercase pt-1'}, 'Dimensões da embalagem (pro cálculo de frete)'),
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Altura (cm)'),
-                      e('input', { type: 'number', value: novoAnuncioAltura, onChange: function(ev) { setNovoAnuncioAltura(ev.target.value); }, className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm' })
-                    ),
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Largura (cm)'),
-                      e('input', { type: 'number', value: novoAnuncioLargura, onChange: function(ev) { setNovoAnuncioLargura(ev.target.value); }, className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm' })
-                    ),
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Comprimento (cm)'),
-                      e('input', { type: 'number', value: novoAnuncioComprimento, onChange: function(ev) { setNovoAnuncioComprimento(ev.target.value); }, className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm' })
-                    ),
-                    e('div', null,
-                      e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Peso (kg)'),
-                      e('input', { type: 'text', inputMode: 'decimal', value: novoAnuncioPeso, placeholder: 'Ex: 0,3', onChange: function(ev) { setNovoAnuncioPeso(ev.target.value); }, className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm' })
-                    )
-                  ),
-
-                  categoriaEscolhida && atributosObrigatorios.length > 0 && e('div', {className: 'space-y-3 border-t border-slate-700 pt-3'},
-                    e('div', {className: 'text-xs text-slate-400 uppercase font-bold'}, 'Campos obrigatórios dessa categoria'),
-                    atributosObrigatorios.map(function(a) {
-                      return e('div', {key: a.id},
-                        e('label', {className: 'text-xs text-slate-400 block mb-1'}, a.nome),
-                        a.valores.length > 0
-                          ? e('select', {
-                              value: valoresAtributos[a.id] || '',
-                              onChange: function(ev) { setValoresAtributos(Object.assign({}, valoresAtributos, { [a.id]: ev.target.value })); },
-                              className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                            },
-                              e('option', {value: ''}, '— selecione —'),
-                              a.valores.map(function(v) { return e('option', {key: v.id, value: v.nome}, v.nome); })
-                            )
-                          : e('input', {
-                              type: 'text', value: valoresAtributos[a.id] || '',
-                              onChange: function(ev) { setValoresAtributos(Object.assign({}, valoresAtributos, { [a.id]: ev.target.value })); },
-                              className: 'w-full bg-slate-700 text-white px-3 py-2 rounded border border-slate-600 text-sm'
-                            })
-                      );
-                    })
-                  ),
-
-                  categoriaEscolhida && e('div', null,
-                    e('label', {className: 'text-xs text-slate-400 block mb-1'}, 'Fotos do produto (a ordem aqui é a ordem no anúncio; as fotos de template da loja entram depois, automaticamente)'),
-                    e('input', {
-                      type: 'file', accept: 'image/*', multiple: true,
-                      onChange: function(ev) {
-                        var novas = Array.from(ev.target.files || []);
-                        setFotosSelecionadas(fotosSelecionadas.concat(novas));
-                        ev.target.value = '';
-                      },
-                      className: 'text-sm text-slate-300'
-                    }),
-                    fotosSelecionadas.length > 0 && e('div', {className: 'space-y-1 mt-2'},
-                      fotosSelecionadas.map(function(file, idx) {
-                        return e('div', {
-                          key: idx,
-                          draggable: true,
-                          onDragStart: function(ev) { setDragFotoIdx(idx); ev.dataTransfer.effectAllowed = 'move'; },
-                          onDragOver: function(ev) { ev.preventDefault(); },
-                          onDrop: function(ev) {
-                            ev.preventDefault();
-                            if (dragFotoIdx === null || dragFotoIdx === idx) return;
-                            var arr = fotosSelecionadas.slice();
-                            var movido = arr.splice(dragFotoIdx, 1)[0];
-                            arr.splice(idx, 0, movido);
-                            setFotosSelecionadas(arr);
-                            setDragFotoIdx(null);
-                          },
-                          onDragEnd: function() { setDragFotoIdx(null); },
-                          className: 'flex items-center gap-2 bg-slate-700 border border-slate-600 rounded px-2 py-1 text-xs cursor-move ' + (dragFotoIdx === idx ? 'opacity-40' : '')
-                        },
-                          e('span', {className: 'text-slate-500'}, '⠿'),
-                          e('span', {className: 'text-slate-500 w-4'}, (idx + 1) + '.'),
-                          e('span', {className: 'flex-1 truncate text-slate-200'}, file.name),
-                          e('button', {
-                            onClick: function() {
-                              var arr = fotosSelecionadas.slice();
-                              arr.splice(idx, 1);
-                              setFotosSelecionadas(arr);
-                            },
-                            className: 'text-red-400 hover:text-red-300 px-1 font-bold'
-                          }, 'x')
-                        );
-                      })
-                    )
-                  ),
-
-                  categoriaEscolhida && e('button', {
-                    onClick: criarNovoAnuncio,
-                    disabled: criandoAnuncio,
-                    className: 'w-full bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-3 rounded-lg font-bold text-sm ' + (criandoAnuncio ? 'opacity-60 cursor-wait' : '')
-                  }, criandoAnuncio ? '⏳ ' + progressoCriacao : '✅ Criar anúncio (pausado)'),
-
-                  erroCriacao && e('div', {className: 'bg-red-900 bg-opacity-40 border border-red-700 rounded-lg p-3 text-red-300 text-sm'}, '⚠ ' + erroCriacao),
-
-                  resultadoCriacao && e('div', {className: 'bg-emerald-900 bg-opacity-30 border border-emerald-800 rounded-lg p-3'},
-                    e('div', {className: 'text-emerald-300 text-sm font-bold mb-1'}, '✅ Anúncio criado (pausado)'),
-                    e('a', {href: resultadoCriacao.permalink, target: '_blank', rel: 'noopener', className: 'text-blue-400 text-sm underline'}, 'Ver anúncio no Mercado Livre → ' + resultadoCriacao.item_id)
-                  )
-                )
-              ),
+              anunciosSubTab === 'criar' && e(AbaAnunciar),
 
               anunciosSubTab === 'reativar' && e('div', {className: 'space-y-4'},
                 e('div', {className: 'bg-slate-800 border border-slate-700 p-5 rounded-lg'},
