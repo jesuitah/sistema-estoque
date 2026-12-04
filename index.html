@@ -1310,13 +1310,23 @@
       return cv;
     }
 
+    // Quantas fotos cruas viram secundária, no máximo. O ML aceita 12 fotos por anúncio
+    // (max_pictures_per_item da categoria) e cada loja cola as dela no fim: 3 na KMP e na
+    // ERP, 2 na LTS. Capa + 8 secundárias + 3 do template = 12, que cabe em todas.
+    var MAX_SECUNDARIAS = 8;
+
     // Desenha a capa + as secundárias a partir das peças já carregadas.
     function desenharTudo(pecas, opcoes, L) {
       var telas = [{nome: 'capa', tela: montarCapa(pecas[0], L.capa)}];
-      // SEMPRE 3 secundárias, mesmo com uma foto crua só: o padrão da loja tem 3, e
-      // cada uma leva um texto diferente (aplicação, códigos, só as frases). Com mais
-      // fotos cruas, cada foto vira uma secundária.
-      [0, 1, 2].forEach(function(i) {
+      // NO MÍNIMO 3 secundárias, mesmo com uma foto crua só: o padrão da loja tem 3, e
+      // cada uma leva um texto diferente (aplicação, códigos, só as frases).
+      //
+      // E UMA POR FOTO CRUA, até MAX_SECUNDARIAS. Antes eram 3 fixas e só as 4 primeiras
+      // fotos eram lidas: com 6 fotos, a 4ª, a 5ª e a 6ª ficavam fora da montagem. O
+      // Matheus pediu em 04/12/2026 que todas saiam no padrão. Da 4ª em diante a foto leva
+      // só as frases, como a 3ª.
+      var quantas = Math.max(3, Math.min(pecas.length, MAX_SECUNDARIAS));
+      Array.from({length: quantas}, function(_x, i) { return i; }).forEach(function(i) {
         var p = pecas[i] || pecas[pecas.length - 1];
         telas.push({
           nome: 'secundaria-' + (i + 1),
@@ -1383,7 +1393,7 @@
           urlSelo ? carregarImagem(urlSelo) : null,
           urlMarca ? carregarImagem(urlMarca) : null,
           Promise.all(opcoesPorModelo.map(function(us) { return Promise.all(us.map(carregarImagem)); })),
-          Promise.all(fotos.slice(0, 4).map(arquivoParaImagem)),
+          Promise.all(fotos.slice(0, MAX_SECUNDARIAS).map(arquivoParaImagem)),
         ]).then(function(r) {
           var pecasBase = {
             // A caixa também passa pelo recorte do fundo branco: assim funciona igual
@@ -2724,6 +2734,11 @@
                     d.convertendo ? '⏳' : '+ foto',
                     e('input', {type: 'file', accept: 'image/*', multiple: true, className: 'hidden',
                       onChange: function(ev) { escolherFotos(ev.target.files); ev.target.value = ''; }}))),
+                // Passou do que a montagem usa: avisa ANTES de montar, senão a foto some sem
+                // explicação. É o limite de 12 fotos do ML menos as do template da loja.
+                (d.fotos || []).length > MAX_SECUNDARIAS && e('div', {className: 'text-xs text-amber-300'},
+                  '⚠ ' + d.fotos.length + ' fotos: a montagem usa as ' + MAX_SECUNDARIAS + ' primeiras ' +
+                  '(o ML aceita 12 por anúncio, e a capa e as fotos da ' + conta + ' ocupam o resto).'),
 
                 // Montagem no padrão da loja: a parte que era feita no Photoshop depois
                 // de criar o anúncio. Sai da foto crua + artes guardadas no sistema.
