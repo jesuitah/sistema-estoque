@@ -2502,11 +2502,25 @@
             setD(function(cur) {
               // Marca e número de peça já vêm do estoque.
               var valores = Object.assign({}, cur.valores || {});
+              var compulsorio = CATEGORIAS_INMETRO_COMPULSORIO.indexOf(cat.category_id) !== -1;
               lista.forEach(function(a) {
+                // Trocou pra vela/ventoinha depois de uma categoria comum: o "Não se aplica"
+                // que veio sozinho não pode ir junto. Achado no teste, trocando de categoria
+                // no mesmo cartão. Valor digitado por ele fica.
+                if (compulsorio && /INMETRO/.test(a.id) && valores[a.id] === NAO_SE_APLICA) delete valores[a.id];
                 if (valores[a.id]) return;
                 // Tudo em MAIÚSCULO, e o número de peça com a marca na frente (pedido dele).
                 if (a.id === 'BRAND') valores[a.id] = it.marca.toUpperCase();
                 if (a.id === 'PART_NUMBER') valores[a.id] = (it.marca + ' ' + it.sku).toUpperCase();
+                // INMETRO já vem "Não se aplica": ele marcava à mão em todo anúncio (pedido de
+                // 07/12/2026). MENOS onde a certificação é COMPULSÓRIA — vela e ventoinha. Ali o
+                // ML valida o campo (foi o erro invalid_sanitary_registry_value de novembro), e
+                // os 24 anúncios dele dessas categorias têm todos algo escrito, nenhum "Não se
+                // aplica". O ML marca o campo como opcional em TODAS as categorias, inclusive
+                // nessas duas, por isso a exceção vai pela categoria e não por `obrigatorio`.
+                if (/INMETRO/.test(a.id) && !compulsorio) {
+                  valores[a.id] = NAO_SE_APLICA;
+                }
               });
               return Object.assign({}, cur, {categoria: cat, atributos: lista, valores: valores});
             });
@@ -3324,6 +3338,8 @@
 
     // "Não se aplica" no ML é o valor de id "-1" — vale para qualquer característica.
     var NAO_SE_APLICA = 'Não se aplica';
+    // Onde o INMETRO é compulsório e o ML confere o campo: vela de ignição e ventoinha.
+    var CATEGORIAS_INMETRO_COMPULSORIO = ['MLB191082', 'MLB194796'];
 
     function medidasOk(d) {
       return ['comprimento', 'largura', 'altura', 'peso'].every(function(k) { return precoParaNumeroGlobal(d[k]) > 0; });
