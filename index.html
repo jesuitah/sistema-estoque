@@ -3205,11 +3205,11 @@
 
         e('div', null,
           e('label', {className: rotulo}, 'Fotos do produto (a 1ª vai na capa)'),
-          e('div', {className: 'text-xs text-blue-300 mb-2'}, '💡 Copie a imagem e aperte Ctrl+V aqui, ou arraste a foto pra cá. Dá pra usar até 3 fotos.'),
+          e('div', {className: 'text-xs text-blue-300 mb-2'}, '💡 Copie a imagem e aperte Ctrl+V aqui, ou arraste a foto pra cá. Dá pra usar até ' + MAX_SECUNDARIAS + ' fotos.'),
           e('div', {className: 'flex flex-wrap gap-2 items-center'},
             d.fotos.map(function(f, i) {
               return e('div', {key: i, className: 'relative'},
-                e('img', {src: miniaturaDe(f), className: 'w-20 h-20 object-contain bg-white rounded ' + (i > 2 ? 'opacity-40' : '')}),
+                e('img', {src: miniaturaDe(f), className: 'w-20 h-20 object-contain bg-white rounded ' + (i >= MAX_SECUNDARIAS ? 'opacity-40' : '')}),
                 !ocupado && e('button', {title: 'tirar esta foto', onClick: function() {
                   if (!podeRefazer()) return;
                   mudar(Object.assign({}, SEM_MONTAGEM, {fotos: d.fotos.filter(function(_x, j) { return j !== i; })}));
@@ -3221,7 +3221,8 @@
                 onChange: function(ev) { escolherFotos(ev.target.files); ev.target.value = ''; }}))),
           d.fotos.length > 0 && d.fotos.length < 3 && e('div', {className: 'text-xs text-slate-400 mt-1'},
             'Com menos de 3 fotos, a 3ª e a 4ª saem iguais: baixe só uma delas ou ajuste a outra.'),
-          d.fotos.length > 3 && e('div', {className: 'text-xs text-amber-300 mt-1'}, '⚠ só as 3 primeiras entram na montagem')),
+          d.fotos.length > MAX_SECUNDARIAS && e('div', {className: 'text-xs text-amber-300 mt-1'},
+            '⚠ só as ' + MAX_SECUNDARIAS + ' primeiras entram na montagem (o ML aceita 12 por anúncio; capa e fotos da loja ocupam o resto)')),
 
         e('div', {className: 'border border-slate-700 rounded-lg p-3 space-y-2'},
           e('div', {className: 'flex flex-wrap items-center gap-3'},
