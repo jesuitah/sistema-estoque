@@ -3530,20 +3530,43 @@
       var foraSt = useState({}); var fora = foraSt[0]; var setFora = foraSt[1];
 
       function adicionar() {
-        var m = marca.trim().toUpperCase();
+        var m = marca.trim().toUpperCase().replace(/\s+/g, ' ');
         var s = sku.trim().toUpperCase();
         if (!m || !s) { setErro('Preencha a marca e o código.'); return; }
-        if (m.indexOf(':') !== -1 || s.indexOf(':') !== -1) {
+        // KIT (pedido de 09/12/2026): marca "KIT: DS" (ou só "KIT DS") + código
+        // "DS30.033TE + DS30.033TD" vira "KIT: DS: DS30.033TE + DS30.033TD", o formato
+        // que a patrulha já lê. No kit o código pode trazer outra marca no meio
+        // ("HT-11000 - 2UN + DNK: AG"): a peça sem marca herda a anterior.
+        var ehKit = /^KIT\b\s*:?\s*/.test(m);
+        var marcaBase = ehKit ? m.replace(/^KIT\b\s*:?\s*/, '').trim() : m;
+        if (ehKit && !marcaBase) { setErro('Depois de "KIT:" vem a marca da 1ª peça. Ex: KIT: DS'); return; }
+        if (marcaBase.indexOf(':') !== -1 || (!ehKit && s.indexOf(':') !== -1)) {
           setErro('Sem dois-pontos: a marca vai num campo e o código no outro — o sistema junta os dois.');
           return;
         }
-        var chave = m + '|' + s;
+        if (ehKit) s = s.split('+').map(function(p) { return p.trim().replace(/\s*:\s*/, ': '); }).filter(Boolean).join(' + ');
+        var mFinal = ehKit ? 'KIT: ' + marcaBase : m;
+        var chave = mFinal + '|' + s;
         if (fila.some(function(x) { return x.chave === chave; })) { setErro('Essa peça já está na fila.'); return; }
         setErro('');
-        setFila(fila.concat([{chave: chave, marca: m, sku: s, unidades: null, preco: null}]));
+        setFila(fila.concat([{chave: chave, marca: mFinal, sku: s, unidades: null, preco: null}]));
         setSku('');   // a marca fica: quase sempre o próximo é da mesma
-        supabase.from('estoque').select('sku').ilike('marca', m).ilike('sku', s).limit(1).then(function(r) {
-          if (r.error || (r.data && r.data.length)) return;
+        // Confere no estoque cada peça (no kit, uma a uma, tirando o "- 2UN"/"VELAS").
+        var pecas = [];
+        if (ehKit) {
+          var mAtual = marcaBase;
+          s.split('+').forEach(function(p) {
+            var i = p.indexOf(':'); var cod = p;
+            if (i !== -1) { mAtual = p.slice(0, i).trim(); cod = p.slice(i + 1); }
+            cod = cod.trim().replace(/[\s-]*\d+\s*(UN|UNID|UNIDADES?|VELAS?|PCS)\s*$/i, '').trim();
+            pecas.push({marca: mAtual, sku: cod});
+          });
+        } else pecas.push({marca: m, sku: s});
+        Promise.all(pecas.map(function(p) {
+          return supabase.from('estoque').select('sku').ilike('marca', p.marca).ilike('sku', p.sku).limit(1)
+            .then(function(r) { return r.error || (r.data && r.data.length); });
+        })).then(function(oks) {
+          if (oks.every(Boolean)) return;
           setFora(function(a) { var n = Object.assign({}, a); n[chave] = true; return n; });
         });
       }
@@ -3578,7 +3601,9 @@
               className: 'bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded text-sm font-bold'}, '+ Pôr na fila')),
           (marca.trim() || sku.trim()) && e('div', {className: 'text-xs text-slate-500'},
             'SKU do anúncio: ', e('span', {className: 'text-slate-300 font-mono'},
-              (marca.trim().toUpperCase() || 'MARCA') + ': ' + (sku.trim().toUpperCase() || 'CÓDIGO'))),
+              (marca.trim().toUpperCase().replace(/^KIT\b\s*:?\s*/, 'KIT: ') || 'MARCA') + ': ' + (sku.trim().toUpperCase() || 'CÓDIGO'))),
+          e('div', {className: 'text-[11px] text-slate-500'},
+            'Kit: na marca escreva "KIT: MARCA" e no código as peças separadas por "+". Ex: KIT: DS  →  DS30.033TE + DS30.033TD'),
           erro && e('div', {className: 'text-xs text-red-300'}, '⚠ ' + erro),
           avisos.length > 0 && e('div', {className: 'text-xs text-amber-300 bg-amber-900 bg-opacity-25 border border-amber-800 rounded px-3 py-2'},
             '⚠ Não estão no estoque: ' + avisos.map(function(x) { return x.marca + ': ' + x.sku; }).join(', ') +
