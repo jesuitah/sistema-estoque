@@ -1313,7 +1313,9 @@
     // Quantas fotos cruas viram secundária, no máximo. O ML aceita 12 fotos por anúncio
     // (max_pictures_per_item da categoria) e cada loja cola as dela no fim: 3 na KMP e na
     // ERP, 2 na LTS. Capa + 8 secundárias + 3 do template = 12, que cabe em todas.
-    var MAX_SECUNDARIAS = 8;
+    // 10/12/2026: subiu pra 11 (capa + 11 = 12). Quando passa de 12 com o template, a
+    // criação do anúncio tira o template da loja (ml-criar-anuncio v13), então cabe.
+    var MAX_SECUNDARIAS = 11;
 
     // Desenha a capa + as secundárias a partir das peças já carregadas.
     function desenharTudo(pecas, opcoes, L) {
@@ -2752,7 +2754,7 @@
                 // explicação. É o limite de 12 fotos do ML menos as do template da loja.
                 (d.fotos || []).length > MAX_SECUNDARIAS && e('div', {className: 'text-xs text-amber-300'},
                   '⚠ ' + d.fotos.length + ' fotos: a montagem usa as ' + MAX_SECUNDARIAS + ' primeiras ' +
-                  '(o ML aceita 12 por anúncio, e a capa e as fotos da ' + conta + ' ocupam o resto).'),
+                  '(o ML aceita 12 por anúncio, contando a capa).'),
 
                 // Montagem no padrão da loja: a parte que era feita no Photoshop depois
                 // de criar o anúncio. Sai da foto crua + artes guardadas no sistema.
@@ -3222,7 +3224,7 @@
           d.fotos.length > 0 && d.fotos.length < 3 && e('div', {className: 'text-xs text-slate-400 mt-1'},
             'Com menos de 3 fotos, a 3ª e a 4ª saem iguais: baixe só uma delas ou ajuste a outra.'),
           d.fotos.length > MAX_SECUNDARIAS && e('div', {className: 'text-xs text-amber-300 mt-1'},
-            '⚠ só as ' + MAX_SECUNDARIAS + ' primeiras entram na montagem (o ML aceita 12 por anúncio; capa e fotos da loja ocupam o resto)')),
+            '⚠ só as ' + MAX_SECUNDARIAS + ' primeiras entram na montagem (o ML aceita 12 por anúncio, contando a capa)')),
 
         e('div', {className: 'border border-slate-700 rounded-lg p-3 space-y-2'},
           e('div', {className: 'flex flex-wrap items-center gap-3'},
