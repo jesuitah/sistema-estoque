@@ -65,35 +65,91 @@ function componentes(bruto) {
   }).filter(Boolean);
 }
 
-// O ML em lotes de 20, com os campos que decidem: status, logística e Flex.
-async function lerNoML(ids, accessToken) {
+// UM ANÚNCIO POR VEZ, não mais em lotes de 20.
+//
+// O Mercado Livre está desativando o `/items?ids=` (consulta em lote). Ele recusa com
+// 403 "Resource deprecated", e não é sempre: medido em 23/11/2026, 8 de 40 lotes
+// recusados — 1 em cada 5. A consulta individual, nos mesmos anúncios, passou 40 de 40.
+//
+// Esta função fazia `throw` na primeira recusa. Com 1 em 5 recusado e ~45 lotes por
+// loja, a chance de terminar era de 0,009% — e de fato ela NÃO terminou nenhuma vez
+// entre 10/11 e 23/11. Catorze dias sem pausar anúncio sem peça, que é justamente
+// o que o Matheus percebeu vendendo peça que não tinha.
+//
+// Agora: um por vez, com 3 tentativas cada. Um anúncio que não dá pra ler não derruba
+// mais a patrulha inteira — fica de fora e é contado no fim.
+async function lerNoML(ids, accessToken, log = () => {}) {
   const achados = new Map();
-  for (let i = 0; i < ids.length; i += 20) {
-    const lote = ids.slice(i, i + 20);
-    const r = await fetch(
-      `https://api.mercadolibre.com/items?ids=${lote.join(',')}`
-      + `&attributes=id,title,status,available_quantity,shipping,price`,
-      { headers: { Authorization: `Bearer ${accessToken}` } },
-    );
-    if (!r.ok) throw new Error(`o ML respondeu ${r.status} ao ler os anúncios`);
-    for (const entrada of await r.json()) {
-      if (entrada.code !== 200) continue;
-      const b = entrada.body;
-      const tags = b.shipping?.tags ?? [];
-      achados.set(b.id, {
-        id: b.id,
-        title: b.title,
-        status: b.status,
-        anunciadas: b.available_quantity,
-        preco: b.price,
-        // 'fulfillment' = Full. A peça está no galpão do ML.
-        full: b.shipping?.logistic_type === 'fulfillment',
-        // self_service_in = Envios Flex LIGADO (é o que o robô usa pra conferir).
-        flex: tags.includes('self_service_in'),
-      });
+  const naoLidos = [];
+  const ATRIBS = 'id,title,status,available_quantity,shipping,price,user_product_id';
+
+  for (const id of ids) {
+    let b = null;
+    for (let tentativa = 1; tentativa <= 3 && !b; tentativa++) {
+      try {
+        const r = await fetch(`https://api.mercadolibre.com/items/${id}?attributes=${ATRIBS}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } });
+        if (r.ok) { b = await r.json(); break; }
+        if (r.status === 404) break;                 // anúncio não existe mais
+        if (tentativa < 3) await espera(tentativa * 700);
+      } catch (_e) {
+        if (tentativa < 3) await espera(tentativa * 700);
+      }
     }
-    await espera(120);
+    if (!b) { naoLidos.push(id); continue; }
+
+    const tags = b.shipping?.tags ?? [];
+
+    // QUANTO TEM NO FULL, não "é Full".
+    //
+    // Era `logistic_type === 'fulfillment'`. O ML passou a separar os dois estoques
+    // (o painel hoje mostra "Full: X un." e "Depósito: Y un."), e existe anúncio
+    // marcado como fulfillment com ZERO no Full — conferido no MLB3605273145 em
+    // 23/11/2026: meli_facility quantity 0, seller_warehouse 1.
+    //
+    // Nesses a peça sai DAQUI. A regra do Matheus é clara: só não pausa quem tem peça
+    // no Full de verdade. Pela regra antiga, 7 anúncios sem peça escapavam da patrulha.
+    let noFull = 0;
+    let noDeposito = 0;   // "nosso depósito" no ML (seller_warehouse) — ver rodar()
+    if (b.user_product_id) {
+      for (let tentativa = 1; tentativa <= 3; tentativa++) {
+        try {
+          const r = await fetch(`https://api.mercadolibre.com/user-products/${b.user_product_id}/stock`,
+            { headers: { Authorization: `Bearer ${accessToken}` } });
+          if (r.ok) {
+            const st = await r.json();
+            for (const l of st.locations ?? []) {
+              if (l.type === 'meli_facility') noFull = Number(l.quantity) || 0;
+              if (l.type === 'seller_warehouse') noDeposito += Number(l.quantity) || 0;
+            }
+            break;
+          }
+          if (r.status === 404) break;
+          if (tentativa < 3) await espera(tentativa * 700);
+        } catch (_e) {
+          if (tentativa < 3) await espera(tentativa * 700);
+        }
+      }
+    }
+
+    achados.set(b.id, {
+      id: b.id,
+      title: b.title,
+      status: b.status,
+      anunciadas: b.available_quantity,
+      preco: b.price,
+      // tem peça no galpão do ML? (quantidade, não a modalidade do anúncio)
+      full: noFull > 0,
+      unidadesNoFull: noFull,
+      unidadesNoDeposito: noDeposito,
+      // self_service_in = Envios Flex LIGADO (é o que o robô usa pra conferir).
+      flex: tags.includes('self_service_in'),
+    });
+    await espera(90);
   }
+  // Anúncio que não deu pra ler não some em silêncio: se um dia virar muitos, é sinal
+  // de que o ML mexeu em outra coisa, e eu quero ver isso no log.
+  if (naoLidos.length) log(`  ⚠ ${naoLidos.length} anúncio(s) não deu pra ler mesmo após 3 tentativas`);
   return achados;
 }
 
@@ -143,7 +199,7 @@ async function rodar({ executar = EXECUTAR, log = console.log } = {}) {
 
     if (!candidatos.length) { log(`${conta}: nada a conferir`); continue; }
 
-    const noML = await lerNoML(candidatos, tk.access_token);
+    const noML = await lerNoML(candidatos, tk.access_token, log);
     const porId = new Map(anuncios.map((a) => [a.item_id, a]));
 
     let ativos = 0;
@@ -157,7 +213,10 @@ async function rodar({ executar = EXECUTAR, log = console.log } = {}) {
           .filter((c) => saldo.get(c.marca + '|' + c.sku) === 0)
           .map((c) => c.marca + ': ' + c.sku).join(' + '),
       };
-      if (!m.full) pausar.push(base);
+      // Full com estoque "no nosso depósito" (seller_warehouse) também vai pro
+      // ml-pausar-lote: ele NÃO pausa o Full, mas zera esse depósito — senão o comprador
+      // de envio normal compra peça que não temos (HJ 240 / SCHADEK 10.235, 10/12/2026).
+      if (!m.full || m.unidadesNoDeposito > 0) pausar.push(base);
       else if (m.flex) desligarFlex.push(base);
     }
     log(`${conta}: ${candidatos.length} conferidos no ML · ${ativos} ativos sem peça aqui`);

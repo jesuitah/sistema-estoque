@@ -114,7 +114,7 @@ Deno.serve(async (req) => {
       // O que este anúncio é HOJE — direto no ML, não no nosso catálogo. O catálogo
       // atualiza de 3 em 3 horas e um anúncio pode ter entrado no Full nesse meio-tempo.
       const rEstado = await chamarComInsistencia(
-        `https://api.mercadolibre.com/items/${it.item_id}?attributes=id,title,status,shipping`,
+        `https://api.mercadolibre.com/items/${it.item_id}?attributes=id,title,status,shipping,user_product_id`,
         { headers: auth });
       if (!rEstado || !rEstado.ok) {
         recusados.push({ conta: it.conta, item_id: it.item_id, motivo: "não consegui ler o anúncio no Mercado Livre" });
@@ -138,9 +138,36 @@ Deno.serve(async (req) => {
       if (noFull) {
         const foi = temFlex && await enfileirarDesligarFlex(it.conta, it.item_id);
         if (foi) flexNaFila++;
+        // ZERA O "NOSSO DEPÓSITO" (seller_warehouse) do anúncio Full. Buraco achado em
+        // 10/12/2026: o anúncio Full também guarda um estoque "no depósito do vendedor"
+        // (vem do reativar com 89). Sem zerar, o comprador que escolhe envio normal
+        // compra do depósito — peça que não temos (HJ 240 e SCHADEK 10.235 venderam assim).
+        // O que está no galpão do ML (meli_facility) continua vendendo.
+        let deposito = "";
+        const upid = estado.user_product_id;
+        if (upid) {
+          const rs = await chamarComInsistencia(`https://api.mercadolibre.com/user-products/${upid}/stock`, { headers: auth });
+          if (rs && rs.ok) {
+            const st = await rs.json();
+            const dep = (st.locations ?? []).filter((l: any) => l.type === "seller_warehouse" && l.quantity > 0);
+            if (dep.length) {
+              const rp = await chamarComInsistencia(`https://api.mercadolibre.com/user-products/${upid}/stock/type/seller_warehouse`, {
+                method: "PUT", headers: { ...auth, "x-version": rs.headers.get("x-version") ?? "" },
+                body: JSON.stringify({ locations: dep.map((l: any) => ({ store_id: l.store_id, network_node_id: l.network_node_id, quantity: 0 })) }),
+              });
+              const total = dep.reduce((s: number, l: any) => s + l.quantity, 0);
+              if (rp && rp.ok) deposito = `depósito ${total} → 0`;
+              else {
+                recusados.push({ conta: it.conta, item_id: it.item_id, titulo,
+                  motivo: `Full: não consegui zerar o depósito (${total} un) — o anúncio pode vender sem peça` });
+                continue;
+              }
+            }
+          }
+        }
         noFullSoFlex.push({
           conta: it.conta, item_id: it.item_id, titulo,
-          tinha_flex: temFlex, flex_na_fila: foi,
+          tinha_flex: temFlex, flex_na_fila: foi, deposito,
         });
         continue;
       }
@@ -174,11 +201,12 @@ Deno.serve(async (req) => {
         conta: x.conta, item_id: x.item_id, title: x.titulo, acao: "inativado", origem: "site",
         detalhe: `acabou a peça: ${x.ja_estava ? "já estava pausado" : "pausado"}`,
       })),
-      ...(noFullSoFlex as { conta: string; item_id: string; titulo: string; tinha_flex: boolean }[]).map((x) => ({
+      ...(noFullSoFlex as { conta: string; item_id: string; titulo: string; tinha_flex: boolean; deposito: string }[]).map((x) => ({
         conta: x.conta, item_id: x.item_id, title: x.titulo, acao: "full_so_flex", origem: "site",
-        detalhe: x.tinha_flex
-          ? "acabou a peça: está no Full, continua vendendo — só o Flex foi desligado"
-          : "acabou a peça: está no Full, continua vendendo — já estava sem Flex",
+        detalhe: (x.tinha_flex
+          ? "acabou a peça: está no Full, continua vendendo — Flex desligado"
+          : "acabou a peça: está no Full, continua vendendo — já estava sem Flex")
+          + (x.deposito ? ` · ${x.deposito}` : ""),
       })),
       ...(recusados as { conta: string; item_id: string; titulo: string; motivo: string }[]).map((x) => ({
         conta: x.conta, item_id: x.item_id, title: x.titulo, acao: "falhou", origem: "site",

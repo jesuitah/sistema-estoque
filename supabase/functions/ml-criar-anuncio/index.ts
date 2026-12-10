@@ -224,7 +224,24 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const fotosProduto = (picture_ids || []).map((id: string) => ({ id }));
+      // LIMITE DE FOTOS DA CATEGORIA (normalmente 12). Pedido do Matheus em 10/12/2026:
+      // passou do limite com as fotos da loja? Sai o template da loja, ficam as do produto.
+      // (O erro era "Items in category ... cannot exceeds 12 pictures" com 10 fotos + 3.)
+      let maxFotos = 12;
+      try {
+        const rc = await fetch(`https://api.mercadolibre.com/categories/${categoria_id}`);
+        if (rc.ok) maxFotos = (await rc.json()).settings?.max_pictures_per_item || 12;
+      } catch (_e) { /* fica 12 */ }
+      let fotosProduto = (picture_ids || []).map((id: string) => ({ id }));
+      const avisoFotos: string[] = [];
+      if (fotosProduto.length + fotosTemplate.length > maxFotos) {
+        if (fotosTemplate.length) avisoFotos.push(`fotos da loja (template) não entraram: ${fotosProduto.length} do produto + ${fotosTemplate.length} da loja passava de ${maxFotos}`);
+        fotosTemplate = [];
+        if (fotosProduto.length > maxFotos) {
+          avisoFotos.push(`só as ${maxFotos} primeiras fotos do produto entraram (o ML aceita ${maxFotos})`);
+          fotosProduto = fotosProduto.slice(0, maxFotos);
+        }
+      }
       const fotosFinal = fotosProduto.concat(fotosTemplate);
 
       const atributosFinal = [
@@ -280,7 +297,7 @@ Deno.serve(async (req: Request) => {
       // Embalagem de FÁBRICA (PACKAGE_*): TESTADO em 22/09/2026 — o ML NÃO grava pela API.
       // Na criação responde "ignored because it is not modifiable"; no PUT responde 200 e não
       // salva; em /user-products não existe endpoint. Só pelo painel. Por isso o aviso.
-      const avisos: string[] = ["embalagem de fábrica: só dá pra preencher no painel do ML"];
+      const avisos: string[] = ["embalagem de fábrica: só dá pra preencher no painel do ML", ...avisoFotos];
 
       // Descrição: a que ele completou no cartão (aplicações, códigos, conteúdo da caixa).
       //
