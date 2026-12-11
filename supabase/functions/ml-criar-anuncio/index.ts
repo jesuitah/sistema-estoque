@@ -246,9 +246,27 @@ Deno.serve(async (req: Request) => {
 
       const atributosFinal = [
         // `values` é o formato de quem aceita vários (Código OEM). Quando vem, manda só ele.
-        ...(atributos || []).map((a: any) => a.values
-          ? { id: a.id, values: a.values }
-          : { id: a.id, value_name: a.value_name, ...(a.value_id ? { value_id: a.value_id } : {}) }),
+        // Limites do ML (11/12/2026, erro no Código OEM): cada valor até 255 caracteres e a
+        // lista inteira até 2200 serializada. Corta o que passa e avisa, em vez de falhar.
+        ...(atributos || []).map((a: any) => {
+          const corta = (s: any) => {
+            s = String(s ?? "");
+            if (s.length <= 255) return s;
+            const t = s.slice(0, 255);
+            const i = Math.max(t.lastIndexOf(","), t.lastIndexOf(";"), t.lastIndexOf(" "));
+            return (i > 100 ? t.slice(0, i) : t).trim();
+          };
+          if (a.values) {
+            let vals = a.values.map((v: any) => v.value_id ? v : { ...v, value_name: corta(v.value_name) });
+            const antes = vals.length;
+            while (vals.length > 1 && JSON.stringify(vals).length > 2000) vals = vals.slice(0, -1);
+            if (vals.length < antes) avisoFotos.push(`${a.id}: só ${vals.length} de ${antes} valores couberam (limite do ML)`);
+            return { id: a.id, values: vals };
+          }
+          const v = a.value_id ? a.value_name : corta(a.value_name);
+          if (v !== a.value_name) avisoFotos.push(`${a.id}: texto cortado em 255 caracteres (limite do ML)`);
+          return { id: a.id, value_name: v, ...(a.value_id ? { value_id: a.value_id } : {}) };
+        }),
         ...(sku ? [{ id: "SELLER_SKU", value_name: sku }] : []),
       ];
 
